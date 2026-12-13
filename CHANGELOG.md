@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/OxideAV/oxideav-source/compare/v0.1.6...v0.2.0) - 2026-12-13
+
+### Other
+
+- Repair rustdoc links and mark literal notation as code
+- restore the tracked Cargo.lock refreshed by accident
+- API hygiene: non_exhaustive ConcatUri/SliceUri
+
 ### Changed
 
 - API hygiene: `ConcatUri` and `SliceUri` are now `#[non_exhaustive]`; build them with their existing validating `new` constructors. `DataUri` (the fixed RFC 2397 grammar) stays exhaustive.
