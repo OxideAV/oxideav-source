@@ -48,7 +48,8 @@ use oxideav_core::{BytesSource, Error, Result};
 
 /// Windowed view over an inner [`BytesSource`].
 ///
-/// See the [module docs](self) for full semantics.
+/// Reads stop at the end of the window. [`SeekFrom::Start`] offsets are
+/// relative to the start of the window in the inner source.
 pub struct SubSource {
     inner: Box<dyn BytesSource>,
     base: u64,
