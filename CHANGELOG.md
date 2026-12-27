@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/OxideAV/oxideav-source/compare/v0.2.0...v0.2.1) - 2026-12-27
+
+### Other
+
+- Require oxideav-core 0.3
+- URIs name Windows paths as RFC 8089 writes them
+
 ### Fixed
 
 - On Windows a `file:` URI names the path RFC 8089 says it does:
