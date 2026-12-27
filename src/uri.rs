@@ -61,6 +61,99 @@ pub fn has_file_scheme(uri: &str) -> bool {
     bytes[..4].eq_ignore_ascii_case(b"file") && bytes[4] == b':'
 }
 
+/// How file paths are written on a system. What a `file:` URI means
+/// as a path depends on it: `file:///C:/dir/a` is `C:/dir/a` where
+/// paths start with a drive letter and `/C:/dir/a` everywhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathStyle {
+    /// `/` separates and every absolute path starts with one.
+    Posix,
+    /// Drive letters, `\\server\share`, and `\` beside `/`.
+    Windows,
+}
+
+impl PathStyle {
+    /// The style of the system this was compiled for.
+    pub const HOST: PathStyle = if cfg!(windows) {
+        PathStyle::Windows
+    } else {
+        PathStyle::Posix
+    };
+}
+
+/// `true` when `s` starts with a drive: a letter, a colon, and then
+/// the end or a separator.
+fn starts_with_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b.get(2), None | Some(b'/' | b'\\'))
+}
+
+/// The path a `file`-driver input names on a system whose paths are
+/// written in `style`.
+///
+/// A bare path (no `file:` prefix) is returned as it is — no
+/// percent-decoding, so a literal `%` in a name works. A `file:` URI
+/// has its path percent-decoded per RFC 3986 §2.1 and, under
+/// [`PathStyle::Windows`], mapped the way RFC 8089 writes local and
+/// network files:
+///
+/// | URI                             | path                    |
+/// |---------------------------------|-------------------------|
+/// | `file:///C:/dir/a`, `file:/C:/dir/a`, `file://localhost/C:/dir/a` | `C:/dir/a` |
+/// | `file://C:/dir/a`, `file://C:\dir\a`, `file:C:/dir/a` | the text after the prefix |
+/// | `file://server/share/a`         | `\\server\share\a`      |
+/// | `file:////server/share/a`       | `//server/share/a`      |
+/// | `file:///dir/a`                 | `/dir/a`                |
+/// | `file:dir/a`                    | `dir/a`                 |
+///
+/// Under [`PathStyle::Posix`] the text after `file:` and an optional
+/// `//` is the path.
+pub fn local_path(uri_str: &str, style: PathStyle) -> Result<String> {
+    if !has_file_scheme(uri_str) {
+        return Ok(uri_str.to_string());
+    }
+    let after = &uri_str[5..];
+    let (slashes, body) = match after.strip_prefix("//") {
+        Some(body) => (true, body),
+        None => (false, after),
+    };
+    if style == PathStyle::Posix {
+        return percent_decode_path(body);
+    }
+    // `/C:/dir/a` is the URI spelling of `C:/dir/a`.
+    let rooted = |path: &str| -> Result<String> {
+        let path = percent_decode_path(path)?;
+        Ok(match path.strip_prefix('/') {
+            Some(rest) if starts_with_drive(rest) => rest.to_string(),
+            _ => path,
+        })
+    };
+    if !slashes || body.is_empty() || body.starts_with(['/', '\\']) {
+        // No authority, or an empty one.
+        return rooted(body);
+    }
+    let (authority, path) = body.split_at(body.find('/').unwrap_or(body.len()));
+    // A path pasted after `file://` as it is (`file://C:\dir\a`): the
+    // text up to the first `/` is no host. The drive is looked for in
+    // the decoded text, as it is in every other spelling.
+    let pasted = percent_decode_path(body)?;
+    if starts_with_drive(&pasted) || authority.contains('\\') {
+        return Ok(pasted);
+    }
+    if authority.eq_ignore_ascii_case("localhost") {
+        return rooted(path);
+    }
+    // A file on another machine: `\\server\share\dir\a`.
+    Ok(format!(
+        "\\\\{}{}",
+        percent_decode_path(authority)?,
+        percent_decode_path(path)?.replace('/', "\\")
+    ))
+}
+
 /// Percent-decode a URI path component per RFC 3986 §2.1: every `%HH`
 /// triplet (two hexadecimal digits, either case) is replaced by the byte
 /// `0xHH`; all other bytes pass through unchanged. Produces a `String`
@@ -132,6 +225,102 @@ fn hex_nibble(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_paths_are_paths_as_they_are() {
+        for style in [PathStyle::Posix, PathStyle::Windows] {
+            for path in [
+                "/tmp/x.mp4",
+                "rel/x.mp4",
+                "Cargo.toml",
+                "/tmp/100%-cpu.log",
+                "/tmp/a%20b",
+                r"C:\dir\a.m3u8",
+                "C:/dir/a.m3u8",
+                r"\\server\share\a.m3u8",
+                r"\\?\C:\dir\a.m3u8",
+                r"dir\a.m3u8",
+                "stream",
+                "",
+            ] {
+                assert_eq!(local_path(path, style).unwrap(), path, "{style:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn file_uris_on_posix() {
+        for (uri, path) in [
+            ("file:///tmp/x.mp4", "/tmp/x.mp4"),
+            ("FILE:///tmp/x.mp4", "/tmp/x.mp4"),
+            ("file:/tmp/x.mp4", "/tmp/x.mp4"),
+            ("file:relative", "relative"),
+            ("file://relative/x", "relative/x"),
+            ("file:///tmp/foo%20bar.txt", "/tmp/foo bar.txt"),
+            // A drive letter means nothing here.
+            ("file:///C:/dir/a.m3u8", "/C:/dir/a.m3u8"),
+            ("file://", ""),
+            ("file:", ""),
+        ] {
+            assert_eq!(local_path(uri, PathStyle::Posix).unwrap(), path, "{uri}");
+        }
+        assert!(local_path("file:///tmp/%F", PathStyle::Posix).is_err());
+    }
+
+    #[test]
+    fn file_uris_on_windows() {
+        for (uri, path) in [
+            // RFC 8089: a local file, with or without the empty host.
+            ("file:///C:/dir/a.m3u8", "C:/dir/a.m3u8"),
+            ("File:///c:/dir/stream", "c:/dir/stream"),
+            ("file:/C:/dir/a.m3u8", "C:/dir/a.m3u8"),
+            ("file://localhost/C:/dir/a.m3u8", "C:/dir/a.m3u8"),
+            ("file://LOCALHOST/C:/dir/a.m3u8", "C:/dir/a.m3u8"),
+            ("file:///C:/My%20Media/a%231.ts", "C:/My Media/a#1.ts"),
+            ("file:///C:", "C:"),
+            ("file:///C%3A/dir/a.ts", "C:/dir/a.ts"),
+            // A path pasted after the prefix as it is.
+            ("file://C:/dir/a.m3u8", "C:/dir/a.m3u8"),
+            (r"file://C:\dir\a.m3u8", r"C:\dir\a.m3u8"),
+            (r"file://C:\dir/sub/a.m3u8", r"C:\dir/sub/a.m3u8"),
+            (r"file://\\?\C:\dir\a.m3u8", r"\\?\C:\dir\a.m3u8"),
+            (r"file://\\server\share\a.m3u8", r"\\server\share\a.m3u8"),
+            (r"file://dir\a.m3u8", r"dir\a.m3u8"),
+            ("file:C:/dir/a.m3u8", "C:/dir/a.m3u8"),
+            (r"file:C:\dir\a.m3u8", r"C:\dir\a.m3u8"),
+            // A file on another machine.
+            ("file://server/share/a.m3u8", r"\\server\share\a.m3u8"),
+            (
+                "file://server/share/d/My%20a.ts",
+                r"\\server\share\d\My a.ts",
+            ),
+            ("file:////server/share/a.m3u8", "//server/share/a.m3u8"),
+            // No drive: relative to the current one, or to the
+            // current directory.
+            ("file:///dir/a.m3u8", "/dir/a.m3u8"),
+            ("file:/dir/a.m3u8", "/dir/a.m3u8"),
+            ("file:dir/a.m3u8", "dir/a.m3u8"),
+            ("file:stream", "stream"),
+            // A name that only looks like a drive is a name.
+            ("file:///C:x/a", "/C:x/a"),
+            ("file:///CD:/a", "/CD:/a"),
+            ("file://", ""),
+            ("file:", ""),
+        ] {
+            assert_eq!(local_path(uri, PathStyle::Windows).unwrap(), path, "{uri}");
+        }
+        assert!(local_path("file:///C:/%F", PathStyle::Windows).is_err());
+        assert!(local_path("file://server/%ZZ", PathStyle::Windows).is_err());
+    }
+
+    #[test]
+    fn the_host_has_one_of_the_two_styles() {
+        assert_eq!(PathStyle::HOST == PathStyle::Windows, cfg!(windows));
+        assert_eq!(
+            local_path("file:///tmp/x", PathStyle::HOST).unwrap(),
+            "/tmp/x"
+        );
+    }
 
     #[test]
     fn bare_path() {

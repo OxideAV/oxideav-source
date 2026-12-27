@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows a `file:` URI names the path RFC 8089 says it does:
+  `file:///C:/dir/a` (also `file:/C:/dir/a` and
+  `file://localhost/C:/dir/a`) opens `C:/dir/a` instead of failing on
+  `/C:/dir/a`, and `file://server/share/a` opens `\\server\share\a`
+  instead of a relative `server/share/a`. A path pasted after `file://`
+  as it is (`file://C:\dir\a`) opens as before, and nothing changes on
+  other systems. `FileScope` reads its URIs the same way.
+
 ## [0.2.0](https://github.com/OxideAV/oxideav-source/compare/v0.1.6...v0.2.0) - 2026-12-13
 
 ### Other

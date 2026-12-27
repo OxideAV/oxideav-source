@@ -23,21 +23,20 @@ use crate::uri;
 /// - `file:///abs/path`
 /// - `file:relative`
 ///   (percent-decoded — `%20` becomes a space, etc. per RFC 3986 §2.1).
+/// - on Windows, bare `C:\dir\a`, `\\server\share\a` and the URI forms
+///   of both: `file:///C:/dir/a`, `file://server/share/a`.
 pub fn open_file(uri_str: &str) -> Result<Box<dyn BytesSource>> {
-    let (scheme, rest) = uri::split(uri_str);
+    let (scheme, _) = uri::split(uri_str);
     if !uri::scheme_is(scheme, "file") {
         return Err(Error::invalid(format!(
             "file driver invoked on non-file URI: {uri_str}"
         )));
     }
-    // Percent-decode only when the caller used an explicit `file:` prefix.
-    // A bare path of `/tmp/100%-cpu.log` must reach the filesystem with the
-    // `%` intact; only URI-form inputs carry the `%HH` escape contract.
-    let path: String = if uri::has_file_scheme(uri_str) {
-        uri::percent_decode_path(rest)?
-    } else {
-        rest.to_string()
-    };
+    // Percent-decoded only when the caller used an explicit `file:`
+    // prefix: a bare path of `/tmp/100%-cpu.log` must reach the
+    // filesystem with the `%` intact. What the URI form names as a path
+    // is the host's affair (a drive letter, a server and share).
+    let path = uri::local_path(uri_str, uri::PathStyle::HOST)?;
     let f = File::open(path)?;
     Ok(Box::new(f))
 }

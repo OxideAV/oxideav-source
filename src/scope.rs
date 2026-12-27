@@ -182,7 +182,7 @@ impl FileScope {
     /// Resolve a URI against the scope, returning the canonical absolute
     /// path on success.
     pub fn resolve(&self, uri_str: &str) -> Result<PathBuf> {
-        let (scheme, rest) = uri::split(uri_str);
+        let (scheme, _) = uri::split(uri_str);
         if !uri::scheme_is(scheme, "file") {
             return Err(Error::invalid(format!(
                 "FileScope cannot resolve non-file URI: {uri_str}"
@@ -192,11 +192,7 @@ impl FileScope {
         // explicit `file:` / `file://` prefix (matches `open_file`). Bare
         // paths are passed verbatim so a real `%` in the filename works.
         // Done before the NUL check so a smuggled `%00` is also caught.
-        let decoded: String = if uri::has_file_scheme(uri_str) {
-            uri::percent_decode_path(rest)?
-        } else {
-            rest.to_string()
-        };
+        let decoded = uri::local_path(uri_str, uri::PathStyle::HOST)?;
         // Reject paths containing a NUL byte before we even touch the FS.
         if decoded.as_bytes().contains(&0u8) {
             return Err(Error::invalid("file path contains NUL byte"));
