@@ -14,7 +14,7 @@ keywords = ["multimedia", "io", "source", "streaming", "pure-rust"]
 categories = ["multimedia"]
 
 [dependencies]
-oxideav-core = "0.1"
+oxideav-core = "0.3"
 
 [dev-dependencies]
 criterion = "0.5"
